@@ -99,6 +99,8 @@ enum PrefKey {
     static let cdRemindLastAt = "cdRemindLastAt"
     static let studyRemindEnabled = "studyRemindEnabled"
     static let studyRemindInterval = "studyRemindInterval"
+    static let awayCheckEnabled = "awayCheckEnabled"
+    static let awayCheckMinutes = "awayCheckMinutes"
 }
 
 // MARK: - 开机自动启动（LaunchAgent）
@@ -191,6 +193,17 @@ final class PetController: NSObject {
     /// 上一次「学习时长」播报时的今日累计秒数（用于按间隔触发）
     private var studyAnnounceBase = 0
     private var studyWasRunning = false
+
+    // 离开检测：计时中定期确认人还在不在（以系统空闲时间为准）
+    private enum AwayState { case none, asking, paused }
+    private var awayState: AwayState = .none
+    private var awayAskedAt: Date?
+    private var awayPausedAt: Date?
+    /// 问过之后给这么长的宽限期，还没动静才真的暂停
+    private let awayGraceSeconds: TimeInterval = 120
+    /// DESKTOPPET_FAKE_IDLE=schedule 的时间线基准（验证离开检测用）
+    private static let fakeIdleEpoch = Date()
+    private var autoPetFired = false
 
     // 过渡动画时间轴
     private var transSeq: [(String, Int)] = []
@@ -339,6 +352,11 @@ final class PetController: NSObject {
             self?.tick()
         }
         RunLoop.main.add(timer!, forMode: .common)
+
+        // 测试钩子：启动即进入打卡计时（验证离开检测用）
+        if ProcessInfo.processInfo.environment["DESKTOPPET_AUTOSTART_STUDY"] == "1" {
+            studyStore.start()
+        }
     }
 
     // MARK: 布局
@@ -419,6 +437,15 @@ final class PetController: NSObject {
             refreshDayIfNeeded()
             maybeShowCountdownBubble(force: false)
             maybeShowStudyBubble()
+            checkAwayPresence()
+            // 测试钩子：DESKTOPPET_AUTO_PET_AT=<秒>，到点模拟摸一次猫（验证离开检测的恢复流程）
+            if !autoPetFired,
+               let raw = ProcessInfo.processInfo.environment["DESKTOPPET_AUTO_PET_AT"],
+               let at = Double(raw),
+               Date().timeIntervalSince(Self.fakeIdleEpoch) >= at {
+                autoPetFired = true
+                pat()
+            }
         }
 
         // 猫在散步时气泡跟着走（10Hz 足够，不必每帧挪窗口）
@@ -583,6 +610,17 @@ final class PetController: NSObject {
 
     // MARK: 互动
     private func pat() {
+        // 离开被暂停后，摸猫就是「我回来了」：恢复计时并报一下离开了多久
+        if awayState == .paused {
+            let awaySeconds = awayPausedAt.map { Date().timeIntervalSince($0) } ?? 0
+            awayState = .none
+            awayPausedAt = nil
+            studyStore.start()
+            presentBubble(title: "欢迎回来",
+                          message: "继续帮你计时啦，刚才离开约 \(StudyStore.format(Int(awaySeconds)))",
+                          hint: "点我看看今天的记录", tab: .checkIn)
+            // 摸猫的爱心照常给，手感不变
+        }
         spawnParticles(["❤️", "💗", "💕"].randomElement()!, count: Int.random(in: 1...3))
         loveTicks = 100
         switch state {
@@ -885,6 +923,65 @@ final class PetController: NSObject {
                       hint: "点我打开打卡日历", tab: .checkIn)
     }
 
+    // MARK: 离开检测
+    /// 系统级空闲秒数：鼠标键盘多久没动了。测试可用 DESKTOPPET_FAKE_IDLE 覆盖：
+    /// 直接给数字（固定值），或 `schedule` 走时间线——前 10 秒在场、
+    /// 10 秒～200 秒离开（空闲 2 小时）、之后回到场内，正好走完「询问→暂停→恢复」。
+    private func systemIdleSeconds() -> TimeInterval {
+        if let raw = ProcessInfo.processInfo.environment["DESKTOPPET_FAKE_IDLE"] {
+            if let fixed = Double(raw) { return max(0, fixed) }
+            if raw == "schedule" {
+                let t = Date().timeIntervalSince(Self.fakeIdleEpoch)
+                if t < 10 { return 0 }
+                if t < 200 { return 7200 }
+                return 0
+            }
+        }
+        let anyInput = CGEventType(rawValue: UInt32.max) ?? .mouseMoved   // ~0 = 任意输入事件
+        return CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyInput)
+    }
+
+    /// 打卡计时中定期确认「人还在不在」：
+    /// 空闲超过设定间隔 → 冒泡问一声；宽限期内有动静（摸摸猫也行）就当人在，继续计时；
+    /// 真没回应 → 自动暂停（不计时长）；回来后摸摸猫即恢复并报离开时长。
+    private func checkAwayPresence() {
+        // 用户在面板里手动恢复了 / 手动停了：取消当前流程
+        if awayState == .paused && studyStore.isRunning { awayState = .none }
+        if awayState == .asking && !studyStore.isRunning { awayState = .none }
+
+        let threshold = TimeInterval(reminderSettings.awayCheckMinutes * 60)
+        let idle = systemIdleSeconds()
+
+        switch awayState {
+        case .none:
+            guard reminderSettings.awayCheckEnabled, studyStore.isRunning, idle >= threshold else { return }
+            awayState = .asking
+            awayAskedAt = Date()
+            presentBubble(title: "要继续计时吗？",
+                          message: "已经 \(reminderSettings.awayCheckMinutes) 分钟没动静了，摸摸猫就继续计时",
+                          hint: "2 分钟没回应就先暂停 · 点我打开打卡日历", tab: .checkIn)
+
+        case .asking:
+            if idle < threshold {
+                // 问完之后有了动静 → 人在，不用暂停
+                awayState = .none
+                awayAskedAt = nil
+            } else if let asked = awayAskedAt,
+                      Date().timeIntervalSince(asked) >= awayGraceSeconds {
+                studyStore.pause()
+                awayState = .paused
+                awayPausedAt = Date()
+                awayAskedAt = nil
+                presentBubble(title: "帮你暂停计时",
+                              message: "没等到回应，先暂停啦；这段时间不计入打卡时长",
+                              hint: "回来摸摸猫就继续", tab: .checkIn)
+            }
+
+        case .paused:
+            break   // 等用户摸猫恢复（见 pat()），不因为随便动动鼠标就自动续上
+        }
+    }
+
     /// 统一的「猫说话」入口：同一个气泡窗口复用，点一下跳到对应面板
     private func presentBubble(title: String, message: String, hint: String,
                                tab: ToolsPanelController.Tab) {
@@ -987,7 +1084,7 @@ final class PetController: NSObject {
         【小工具面板】面板顶部切换三个标签
         • 打卡：每天点一次「今天打卡」，猫会开心，月历留痕并统计连续天数；顶部「开始 / 暂停」记录打卡时长，日历格子按时长深浅着色
         • 未来倒计时：记下生日、上线、考试等日子（列表里显示完整年月日），支持每年重复，按剩余天数排序；鼠标移到某一行，右侧出现铅笔（编辑）和 ×（删除，会先确认一次）
-        • 提醒：未来倒计时播报开关、开始提醒的范围（不限制 / 提前 30 天 / 提前 7 天 / 仅当天）、提醒间隔（30 分钟 / 1 小时 / 每天 / 每 3 天或自定义）；打卡计时中每过 5 / 10 / 15 / 30 分钟或自定义间隔，猫会冒气泡播报「已经打卡了多久」
+        • 提醒：未来倒计时播报开关、开始提醒的范围（不限制 / 提前 30 天 / 提前 7 天 / 仅当天）、提醒间隔（30 分钟 / 1 小时 / 每天 / 每 3 天或自定义）；打卡计时中每过 5 / 10 / 15 / 30 分钟或自定义间隔，猫会冒气泡播报「已经打卡了多久」；离开自动暂停——计时中每过 15 / 30 / 60 分钟或自定义间隔，猫会问一声是否继续计时，2 分钟没回应就自动暂停（不计时长），摸摸猫继续
 
         【其余设置】点菜单栏的猫头图标
         显示 / 隐藏猫咪、回到桌面右下角、打卡日历 / 未来倒计时 / 提醒一下未来倒计时 / 提醒设置、睡觉 / 唤醒、固定位置、坐下前舔爪子、开机自动启动、外观（毛色 / 大小 / 过渡节奏）、关于、退出

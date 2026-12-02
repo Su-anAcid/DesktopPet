@@ -185,6 +185,24 @@ int main() {
     check(ReminderSettings::clampStudy(0) == 1, "学习下限 1");
     check(ReminderSettings::clampStudy(999) == 240, "学习上限 240");
 
+    // ===== 离开自动暂停 =====
+    check(rs.awayCheckEnabled && rs.awayCheckMinutes == 30, "离开检测默认开 30 分钟");
+    check(ReminderSettings::awayLabel(15) == "15 分钟", "away label 15");
+    check(ReminderSettings::awayLabel(30) == "30 分钟", "away label 30");
+    check(ReminderSettings::awayLabel(60) == "1 小时", "away label 60");
+    check(ReminderSettings::awayLabel(120) == "2 小时", "away label 120");
+    check(ReminderSettings::awayLabel(45) == "45 分钟", "away label 自定义");
+    rs.awayCheckMinutes = 30;
+    check(rs.awayIntervalText() == "每 30 分钟问一次", "away phrase");
+    check(!rs.isAwayCheckCustom(), "30 分钟是预设");
+    rs.awayCheckMinutes = 45;
+    check(rs.isAwayCheckCustom(), "45 分钟算自定义");
+    rs.awayCheckMinutes = 30;
+    check(ReminderSettings::clampAway(0) == 5, "离开下限 5");
+    check(ReminderSettings::clampAway(999) == 240, "离开上限 240");
+
+    rs.awayCheckEnabled = false;
+    rs.awayCheckMinutes = 45;
     rs.cdIntervalMinutes = 90;
     rs.studyIntervalMinutes = 90;
     rs.cdLead = LEAD_30_DAYS;
@@ -193,6 +211,8 @@ int main() {
     rs2.load();
     check(rs2.cdIntervalMinutes == 90 && rs2.studyIntervalMinutes == 90, "设置持久化");
     check(rs2.cdLead == LEAD_30_DAYS, "范围持久化");
+    check(!rs2.awayCheckEnabled && rs2.awayCheckMinutes == 45, "离开检测持久化");
+    check(rs2.isAwayCheckCustom(), "45 分钟持久化后仍是自定义");
 
     printf("✅ %d 项通过，❌ %d 项失败\n", passed, failed);
     return failed == 0 ? 0 : 1;

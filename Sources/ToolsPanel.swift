@@ -44,7 +44,7 @@ final class ToolsPanelController: NSObject, NSWindowDelegate {
         case settings = 2
     }
 
-    static let panelSize = NSSize(width: 320, height: 448)
+    static let panelSize = NSSize(width: 320, height: 528)
 
     private let window: NSPanel
     private let container: ToolsContentView
@@ -164,6 +164,16 @@ final class ToolsPanelController: NSObject, NSWindowDelegate {
                 current: settings.countdownIntervalMinutes
             ) { [weak self] minutes in
                 self?.settings.setCountdownInterval(minutes: minutes)
+            }
+        }
+        settingsView.onCustomAwayInterval = { [weak self] in
+            self?.presentCustomInterval(
+                title: "自定义离开确认间隔",
+                note: "打卡计时中，每过这么久猫问一声「是否继续计时」；2 分钟没回应就自动暂停，回来摸摸猫继续（5–240 分钟）。",
+                range: ReminderSettings.AwayCheck.minMinutes...ReminderSettings.AwayCheck.maxMinutes,
+                current: settings.awayCheckMinutes
+            ) { [weak self] minutes in
+                self?.settings.setAwayCheckMinutes(minutes: minutes)
             }
         }
     }

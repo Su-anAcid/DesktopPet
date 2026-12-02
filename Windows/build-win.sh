@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 
 CXX=${CXX:-x86_64-w64-mingw32-g++}
 WINDRES=${WINDRES:-x86_64-w64-mingw32-windres}
-VERSION=${VERSION:-1.3.0}
+VERSION=${VERSION:-1.4.0}
 
 if ! command -v "$CXX" >/dev/null 2>&1; then
   echo "找不到 $CXX（需要 mingw-w64 工具链）" >&2

@@ -24,7 +24,7 @@ class ToolsPanel {
 public:
     enum Tab { TAB_CHECKIN = 0, TAB_COUNTDOWN = 1, TAB_SETTINGS = 2 };
     static const int kWidth = 320;
-    static const int kHeight = 448;
+    static const int kHeight = 528;
     static const int kTabCount = 3;
 
     bool create(HINSTANCE inst, HWND owner);
@@ -70,9 +70,11 @@ private:
         HIT_ROW_DELETE,
         HIT_SWITCH_CD,
         HIT_SWITCH_STUDY,
+        HIT_SWITCH_AWAY,
         HIT_CHIP_CD_LEAD,
         HIT_CHIP_CD_INTERVAL,
         HIT_CHIP_STUDY_INTERVAL,
+        HIT_CHIP_AWAY_INTERVAL,
     };
     struct Hit {
         HitKind kind = HIT_NONE;
@@ -99,6 +101,7 @@ private:
     void presentDeleteConfirm(const CountdownEvent& e);
     void presentCustomStudyInterval();
     void presentCustomCountdownInterval();
+    void presentCustomAwayInterval();
 
     HWND hwnd_ = nullptr;
     HWND owner_ = nullptr;
@@ -137,10 +140,11 @@ private:
     FRect studyBtn_;
     FRect addEventRect_;
     FRect listRect_;
-    FRect cdSwitch_, studySwitch_;
+    FRect cdSwitch_, studySwitch_, awaySwitch_;
     FRect leadChips_[4];
     FRect cdIntervalChips_[5];
     FRect studyChips_[5];
+    FRect awayChips_[4];
     float contentTop_ = 40.0f;
     int rowScrollMax_ = 0;
 };

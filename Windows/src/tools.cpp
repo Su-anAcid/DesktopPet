@@ -514,6 +514,17 @@ void ToolsPanel::layout() {
             studyChips_[i] = {pad + i * (cw2 + gap2), y, cw2, 26};
             if (settings->studyEnabled) hits_.push_back({HIT_CHIP_STUDY_INTERVAL, i, studyChips_[i]});
         }
+        y += 26 + 14;                              // 分隔线
+        y += 14;
+        y += 20;                                   // 第三区块标题
+        awaySwitch_ = {W - pad - 42, y, 42, 24};
+        hits_.push_back({HIT_SWITCH_AWAY, 0, awaySwitch_});
+        y += 30;
+        y += 16;                                   // 「确认间隔」小标题
+        for (int i = 0; i < 4; ++i) {
+            awayChips_[i] = {pad + i * (cw2 + gap2), y, cw2, 26};
+            if (settings->awayCheckEnabled) hits_.push_back({HIT_CHIP_AWAY_INTERVAL, i, awayChips_[i]});
+        }
     }
 }
 
@@ -852,12 +863,44 @@ void ToolsPanel::paintSettings(ui::Canvas& c) {
         c.chip(c.R(studyChips_[i].x, studyChips_[i].y, studyChips_[i].w, studyChips_[i].h), label,
                sel, stOn, theme_);
     }
+    y += 26 + 14;
+
+    c.fillRect(c.R(pad, y, W - pad * 2, 1), theme_.separator);
+    y += 14;
+
+    // ── 离开自动暂停
+    sectionTitle(L"离开自动暂停", y);
+    y += 20;
+    c.text(L"没回应就暂停计时", c.R(pad, y, 180, 24), theme_.text, 13.0f, ui::Canvas::LEADING,
+           settings->awayCheckEnabled);
+    c.toggle(c.R(awaySwitch_.x, awaySwitch_.y, awaySwitch_.w, awaySwitch_.h),
+             settings->awayCheckEnabled, true, theme_);
+    y += 30;
+
+    bool awOn = settings->awayCheckEnabled;
+    c.text(L"确认间隔", c.R(pad, y, 140, 14), awOn ? theme_.secondary : theme_.tertiary, 11.0f);
+    if (awOn) {
+        c.text(w(settings->awayIntervalText()), c.R(W - pad - 160, y, 160, 14), theme_.accent,
+               10.5f, ui::Canvas::TRAILING);
+    }
+    y += 16;
+
+    const int awayPresets[3] = {15, 30, 60};
+    for (int i = 0; i < 4; ++i) {
+        std::wstring label = (i < 3) ? ui::widen(ReminderSettings::awayLabel(awayPresets[i]))
+                                     : L"自定义";
+        bool sel = (i < 3) ? (settings->awayCheckMinutes == awayPresets[i])
+                           : settings->isAwayCheckCustom();
+        c.chip(c.R(awayChips_[i].x, awayChips_[i].y, awayChips_[i].w, awayChips_[i].h), label,
+               sel, awOn, theme_);
+    }
     y += 26 + 10;
 
-    c.text(L"关闭后猫不再主动说话；托盘图标里的", c.R(pad, y, W - pad * 2, 14), theme_.tertiary,
-           9.5f);
-    c.text(L"「提醒一下未来倒计时」仍可手动播报。", c.R(pad, y + 14, W - pad * 2, 14),
+    c.text(L"离开检测只在打卡计时中生效：超过间隔没动静，猫会问一声", c.R(pad, y, W - pad * 2, 14),
            theme_.tertiary, 9.5f);
+    c.text(L"「是否继续计时」，2 分钟没回应就自动暂停（不计时长），", c.R(pad, y + 14, W - pad * 2, 14),
+           theme_.tertiary, 9.5f);
+    c.text(L"回来摸摸猫就继续。", c.R(pad, y + 28, W - pad * 2, 14), theme_.tertiary, 9.5f);
 }
 
 // ---------------------------------------------------------------- 命中与交互
@@ -975,6 +1018,35 @@ void ToolsPanel::presentCustomCountdownInterval() {
     }
 }
 
+void ToolsPanel::presentCustomAwayInterval() {
+    suppressClose_ = true;
+    NumberDlgCtx ctx;
+    ctx.min = 5;
+    ctx.max = 240;
+    ctx.note =
+        L"打卡计时中，每过这么久猫问一声「是否继续计时」；2 分钟没回应就自动暂停，回来摸摸猫继续（5–240 分钟）。";
+
+    HWND dlg = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
+                               L"DesktopPetNumberDlg", L"自定义离开确认间隔",
+                               WS_POPUP | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 300,
+                               150, hwnd_, nullptr, inst_, &ctx);
+    if (!dlg) { suppressClose_ = false; return; }
+    SetWindowTextW(GetDlgItem(dlg, 2001), std::to_wstring(settings->awayCheckMinutes).c_str());
+    centerOver(dlg, hwnd_);
+    EnableWindow(hwnd_, FALSE);
+    runModalLoop(dlg, [&] { return ctx.done; });
+    EnableWindow(hwnd_, TRUE);
+    if (IsWindow(dlg)) DestroyWindow(dlg);
+    closeTabDialogs();
+
+    if (ctx.ok) {
+        settings->awayCheckMinutes = ReminderSettings::clampAway(ctx.value);
+        settings->save();
+        refresh();
+        if (onSettingsChanged) onSettingsChanged();
+    }
+}
+
 void ToolsPanel::activate(const Hit& hit) {
     switch (hit.kind) {
         case HIT_TAB:
@@ -1035,6 +1107,12 @@ void ToolsPanel::activate(const Hit& hit) {
             refresh();
             if (onSettingsChanged) onSettingsChanged();
             return;
+        case HIT_SWITCH_AWAY:
+            settings->awayCheckEnabled = !settings->awayCheckEnabled;
+            settings->save();
+            refresh();
+            if (onSettingsChanged) onSettingsChanged();
+            return;
         case HIT_CHIP_CD_LEAD:
             settings->cdLead = hit.index;
             settings->save();
@@ -1062,6 +1140,18 @@ void ToolsPanel::activate(const Hit& hit) {
                 if (onSettingsChanged) onSettingsChanged();
             } else {
                 presentCustomStudyInterval();
+            }
+            return;
+        }
+        case HIT_CHIP_AWAY_INTERVAL: {
+            static const int presets[3] = {15, 30, 60};
+            if (hit.index < 3) {
+                settings->awayCheckMinutes = presets[hit.index];
+                settings->save();
+                refresh();
+                if (onSettingsChanged) onSettingsChanged();
+            } else {
+                presentCustomAwayInterval();
             }
             return;
         }

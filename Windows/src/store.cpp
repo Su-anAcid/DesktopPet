@@ -468,6 +468,8 @@ void ReminderSettings::load() {
     cdIntervalMinutes = clampCountdown(kvGetInt("cdRemindInterval", 1440));
     studyEnabled = kvGetInt("studyRemindEnabled", 1) != 0;
     studyIntervalMinutes = clampStudy(kvGetInt("studyRemindInterval", 15));
+    awayCheckEnabled = kvGetInt("awayCheckEnabled", 1) != 0;
+    awayCheckMinutes = clampAway(kvGetInt("awayCheckMinutes", 30));
     if (cdLead < LEAD_UNLIMITED || cdLead > LEAD_SAME_DAY) cdLead = LEAD_7_DAYS;
 }
 
@@ -477,6 +479,8 @@ void ReminderSettings::save() const {
     kvSetInt("cdRemindInterval", cdIntervalMinutes);
     kvSetInt("studyRemindEnabled", studyEnabled ? 1 : 0);
     kvSetInt("studyRemindInterval", studyIntervalMinutes);
+    kvSetInt("awayCheckEnabled", awayCheckEnabled ? 1 : 0);
+    kvSetInt("awayCheckMinutes", awayCheckMinutes);
 }
 
 int ReminderSettings::leadLimitDays() const {
@@ -517,6 +521,14 @@ std::string ReminderSettings::studyIntervalText() const {
     return "每 " + std::to_string(studyIntervalMinutes) + " 分钟播报";
 }
 
+std::string ReminderSettings::awayIntervalText() const {
+    return "每 " + awayLabel(awayCheckMinutes) + "问一次";
+}
+
+bool ReminderSettings::isAwayCheckCustom() const {
+    return !(awayCheckMinutes == 15 || awayCheckMinutes == 30 || awayCheckMinutes == 60);
+}
+
 std::string ReminderSettings::intervalLabel(int minutes) {
     if (minutes >= 1440 && minutes % 1440 == 0) {
         int days = minutes / 1440;
@@ -533,6 +545,14 @@ std::string ReminderSettings::studyLabel(int minutes) {
     return std::to_string(minutes) + " 分钟";
 }
 
+std::string ReminderSettings::awayLabel(int minutes) {
+    if (minutes >= 60 && minutes % 60 == 0) {
+        int hours = minutes / 60;
+        return hours == 1 ? "1 小时" : std::to_string(hours) + " 小时";
+    }
+    return std::to_string(minutes) + " 分钟";
+}
+
 int ReminderSettings::clampCountdown(int minutes) {
     if (minutes < 5) return 5;
     if (minutes > 43200) return 43200;
@@ -541,6 +561,12 @@ int ReminderSettings::clampCountdown(int minutes) {
 
 int ReminderSettings::clampStudy(int minutes) {
     if (minutes < 1) return 1;
+    if (minutes > 240) return 240;
+    return minutes;
+}
+
+int ReminderSettings::clampAway(int minutes) {
+    if (minutes < 5) return 5;
     if (minutes > 240) return 240;
     return minutes;
 }

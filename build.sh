@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"
 
-VERSION="1.3.0"
+VERSION="1.4.0"
 APP="build/DesktopPet.app"
 
 mkdir -p build "$APP/Contents/MacOS" "$APP/Contents/Resources"

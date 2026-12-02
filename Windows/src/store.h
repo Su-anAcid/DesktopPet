@@ -141,6 +141,8 @@ struct ReminderSettings {
     int cdIntervalMinutes = 1440;      // 30 / 60 / 1440 / 4320 / 自定义
     bool studyEnabled = true;
     int studyIntervalMinutes = 15;     // 5 / 10 / 15 / 30 / 自定义
+    bool awayCheckEnabled = true;      // 计时中定期问一声「是否继续计时」
+    int awayCheckMinutes = 30;         // 15 / 30 / 60 / 自定义（5–240）
 
     void load();
     void save() const;
@@ -151,9 +153,13 @@ struct ReminderSettings {
     std::string intervalText() const;  // 每 30 分钟一次 / 每天一次
     bool isIntervalCustom() const;
     std::string studyIntervalText() const;   // 每 15 分钟播报
+    std::string awayIntervalText() const;    // 每 30 分钟问一次
+    bool isAwayCheckCustom() const;
 
     static std::string intervalLabel(int minutes);   // 30 分钟 / 1 小时 / 每天 / 每 3 天
     static std::string studyLabel(int minutes);
+    static std::string awayLabel(int minutes);       // 15 分钟 / 30 分钟 / 1 小时
     static int clampCountdown(int minutes);
     static int clampStudy(int minutes);
+    static int clampAway(int minutes);
 };

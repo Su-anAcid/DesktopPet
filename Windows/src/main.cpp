@@ -281,6 +281,15 @@ private:
     unsigned long long lastBubbleAt_ = 0;
     int studyAnnounceBase_ = 0;
 
+    // 离开检测：计时中定期问一声「是否继续计时」
+    enum class AwayState { None, Asking, Paused };
+    AwayState awayState_ = AwayState::None;
+    ULONGLONG awayAskedAt_ = 0;
+    ULONGLONG awayPausedAt_ = 0;
+    ULONGLONG fakeIdleEpoch_ = 0;    // DESKTOPPET_FAKE_IDLE=schedule 的时间线基准
+    bool autoPetFired_ = false;
+    static constexpr ULONGLONG kAwayGraceMs = 120000;   // 问过之后给 2 分钟宽限
+
     // 初始化
     bool createWindow();
     bool createSurface(int w, int h);
@@ -327,6 +336,8 @@ private:
     void oncePerSecond();
     void maybeShowCountdownBubble(bool force);
     void maybeShowStudyBubble();
+    void checkAwayPresence();
+    double systemIdleSeconds() const;
     void presentBubble(const std::wstring& title, const std::wstring& message,
                        const std::wstring& hint, int tab);
     RECT catRect() const;
@@ -583,6 +594,18 @@ void PetApp::updatePose() {
 }
 
 void PetApp::pat() {
+    // 离开被暂停后，摸猫就是「我回来了」：恢复计时并报一下离开了多久
+    if (awayState_ == AwayState::Paused) {
+        unsigned long long awaySec = awayPausedAt_
+            ? (GetTickCount64() - awayPausedAt_) / 1000 : 0;
+        awayState_ = AwayState::None;
+        awayPausedAt_ = 0;
+        study_.start();
+        presentBubble(L"欢迎回来",
+                      L"继续帮你计时啦，刚才离开约 " + ui::widen(StudyStore::format((int)awaySec)),
+                      L"点我看看今天的记录", ToolsPanel::TAB_CHECKIN);
+        // 摸猫的爱心照常给，手感不变
+    }
     spawnHearts();
     loveTicks_ = 100;
     switch (state_) {
@@ -951,11 +974,11 @@ void PetApp::showAbout() {
     text += L"【小工具面板】顶部切换三个标签\n";
     text += L"• 打卡：每天点一次「今天打卡」，猫会开心，月历留痕并统计连续天数；顶部「开始 / 暂停」记录打卡时长，日历格子按时长深浅着色\n";
     text += L"• 未来倒计时：记下生日、上线、考试等日子（列表显示完整年月日），支持每年重复，按剩余天数排序；鼠标移到某一行，右侧出现铅笔（编辑）和 ×（删除，会先确认一次）\n";
-    text += L"• 提醒：未来倒计时播报开关、开始提醒的范围、提醒间隔；打卡计时中每过一段时间猫会冒气泡播报「已经打卡了多久」\n\n";
+    text += L"• 提醒：未来倒计时播报开关、开始提醒的范围、提醒间隔；打卡计时中每过一段时间猫会冒气泡播报「已经打卡了多久」；离开自动暂停——计时中每过 15 / 30 / 60 分钟或自定义间隔，猫会问一声是否继续计时，2 分钟没回应就自动暂停（不计时长），摸摸猫继续\n\n";
     text += L"【其余设置】右键托盘里的猫头图标\n";
     text += L"显示 / 隐藏猫咪、回到右下角、打卡日历 / 未来倒计时 / 提醒设置、睡觉、固定位置、坐下前舔爪子、开机自动启动、外观（毛色 / 大小 / 节奏）、关于、退出\n\n";
     text += L"数据只存在本机注册表（HKCU\\Software\\DesktopPet），不上传。\n";
-    text += L"版本 1.3.0 · MIT License";
+    text += L"版本 1.4.0 · MIT License";
     MessageBoxW(nullptr, text.c_str(), L"关于桌面宠物", MB_OK | MB_ICONINFORMATION);
 }
 
@@ -1033,6 +1056,18 @@ void PetApp::maybeShowStudyBubble() {
 }
 
 void PetApp::oncePerSecond() {
+    // 测试钩子：DESKTOPPET_AUTO_PET_AT=<秒>，到点模拟摸一次猫（验证离开检测的恢复流程）
+    if (!autoPetFired_) {
+        char buf[16] = {0};
+        if (GetEnvironmentVariableA("DESKTOPPET_AUTO_PET_AT", buf, (DWORD)sizeof(buf) - 1) > 0) {
+            double at = atof(buf);
+            if (at > 0 && fakeIdleEpoch_ &&
+                (double)(GetTickCount64() - fakeIdleEpoch_) / 1000.0 >= at) {
+                autoPetFired_ = true;
+                pat();
+            }
+        }
+    }
     if (hidden_) return;
     std::string today = daykey::today();
     if (today != cachedDay_) {
@@ -1043,6 +1078,72 @@ void PetApp::oncePerSecond() {
     }
     maybeShowCountdownBubble(false);
     maybeShowStudyBubble();
+    checkAwayPresence();
+}
+
+// ---------------- 离开检测 ----------------
+/// 系统空闲秒数：鼠标键盘多久没动了。测试可用 DESKTOPPET_FAKE_IDLE 覆盖：
+/// 直接给数字（固定值），或 `schedule` 走时间线——前 10 秒在场、
+/// 10 秒～200 秒离开（空闲 2 小时）、之后回到场内。
+double PetApp::systemIdleSeconds() const {
+    char buf[64] = {0};
+    if (GetEnvironmentVariableA("DESKTOPPET_FAKE_IDLE", buf, (DWORD)sizeof(buf) - 1) > 0) {
+        if (lstrcmpA(buf, "schedule") == 0) {
+            double t = fakeIdleEpoch_ ? (double)(GetTickCount64() - fakeIdleEpoch_) / 1000.0 : 0;
+            if (t < 10) return 0;
+            if (t < 200) return 7200;
+            return 0;
+        }
+        return std::max(0.0, atof(buf));
+    }
+    LASTINPUTINFO li = { sizeof(li) };
+    if (!GetLastInputInfo(&li)) return 0;
+    DWORD now = GetTickCount();
+    if (li.dwTime > now) return 0;      // 时钟异常
+    return (double)(now - li.dwTime) / 1000.0;
+}
+
+/// 打卡计时中定期确认「是否继续计时」：
+/// 空闲超过设定间隔 → 冒泡问一声；宽限期内有动静（摸摸猫也行）就继续；
+/// 真没回应 → 自动暂停（不计时长）；回来后摸摸猫即恢复并报离开时长。
+void PetApp::checkAwayPresence() {
+    // 用户在面板里手动恢复了 / 手动停了：取消当前流程
+    if (awayState_ == AwayState::Paused && study_.running()) awayState_ = AwayState::None;
+    if (awayState_ == AwayState::Asking && !study_.running()) awayState_ = AwayState::None;
+
+    int threshold = std::max(60, settings_.awayCheckMinutes * 60);
+    double idle = systemIdleSeconds();
+
+    switch (awayState_) {
+        case AwayState::None:
+            if (!settings_.awayCheckEnabled || !study_.running() || idle < threshold) return;
+            awayState_ = AwayState::Asking;
+            awayAskedAt_ = GetTickCount64();
+            presentBubble(L"要继续计时吗？",
+                          L"已经 " + std::to_wstring(settings_.awayCheckMinutes) +
+                              L" 分钟没动静了，摸摸猫就继续计时",
+                          L"2 分钟没回应就先暂停 · 点我打开打卡日历", ToolsPanel::TAB_CHECKIN);
+            break;
+
+        case AwayState::Asking:
+            if (idle < threshold) {
+                // 问完之后有了动静 → 人在，不用暂停
+                awayState_ = AwayState::None;
+                awayAskedAt_ = 0;
+            } else if (awayAskedAt_ && GetTickCount64() - awayAskedAt_ >= kAwayGraceMs) {
+                study_.pause();
+                awayState_ = AwayState::Paused;
+                awayPausedAt_ = GetTickCount64();
+                awayAskedAt_ = 0;
+                presentBubble(L"帮你暂停计时",
+                              L"没等到回应，先暂停啦；这段时间不计入打卡时长",
+                              L"回来摸摸猫就继续", ToolsPanel::TAB_CHECKIN);
+            }
+            break;
+
+        case AwayState::Paused:
+            break;   // 等用户摸猫恢复（见 pat()），不因为随便动动鼠标就自动续上
+    }
 }
 
 void PetApp::refreshAccent() {
@@ -1257,12 +1358,19 @@ bool PetApp::init(HINSTANCE hInst) {
     state_ = ST_IDLE;
     ticksLeft_ = 120;
     lastSecondAt_ = GetTickCount64();
+    fakeIdleEpoch_ = lastSecondAt_;
     updatePose();
     render();
 
     // 开机先让猫说一句最近的未来倒计时
     studyAnnounceBase_ = study_.todaySeconds();
     SetTimer(hwnd_, 2, 3000, nullptr);
+
+    // 测试钩子：DESKTOPPET_AUTOSTART_STUDY=1 启动即进入打卡计时（验证离开检测用）
+    char envbuf[8] = {0};
+    if (GetEnvironmentVariableA("DESKTOPPET_AUTOSTART_STUDY", envbuf, (DWORD)sizeof(envbuf) - 1) > 0) {
+        study_.start();
+    }
     return true;
 }
 
